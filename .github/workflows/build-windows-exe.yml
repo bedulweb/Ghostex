@@ -1,0 +1,117 @@
+name: Build Windows exe (fork)
+
+# Builds the Windows desktop app from this checkout the same way a developer
+# does locally (CONTRIBUTING.md: setup-windows, then start --build-only) and
+# uploads the staged app folder (Ghostex.exe and its resources) as an artifact.
+# No signing, no component publishing, no installer.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label (windows-2025 is free on public repos; depot-windows-2025-16 needs the Depot app)
+        required: false
+        default: windows-2025
+        type: string
+      optimized:
+        description: Optimized build (slower to compile, faster app)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: '0'
+      KACHE_STORE_SET: fork-windows-x64-1
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - name: Check out the code-server submodule (for its pinned Node version)
+        run: git submodule update --init --depth=1 -- .dependencies/code-server
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .dependencies/code-server/.node-version
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: fork-cargo-reg-windows-${{ hashFiles('apps/desktop/Cargo.lock', 'server/Cargo.lock') }}
+          restore-keys: fork-cargo-reg-windows-
+
+      - name: Restore the kache store
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/kache
+          key: kache-${{ env.KACHE_STORE_SET }}-${{ github.sha }}
+          restore-keys: kache-${{ env.KACHE_STORE_SET }}-
+
+      - name: Install kache
+        uses: kunobi-ninja/kache-action@ad7317540dcdd71c904f7a60a87b620a0c0e67ed
+        with:
+          version: v2.0.0
+          cache-dir: ${{ runner.temp }}/kache
+          github-cache: 'false'
+          max-size: 4GiB
+          pr-comment: 'false'
+
+      - name: Restore CEF distribution cache
+        uses: actions/cache@v6
+        with:
+          path: apps/desktop/build/cef-cache
+          key: fork-cef-windows-x64-${{ hashFiles('.gitmodules') }}
+
+      - name: Install pinned Zig
+        shell: pwsh
+        run: tooling/release-gpui/prepare-zig.ps1 -Arch x64
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: tooling/release-gpui/retry.sh 3 5 -- bun install --frozen-lockfile
+
+      - name: Prepare Windows build prerequisites and sources
+        shell: pwsh
+        run: cargo xtask setup-windows
+
+      - name: Build the desktop app
+        shell: pwsh
+        run: |
+          if ('${{ inputs.optimized }}' -eq 'true') {
+            cargo xtask start --build-only --verbose --optimized
+          } else {
+            cargo xtask start --build-only --verbose
+          }
+
+      - name: Upload the staged app
+        uses: actions/upload-artifact@v6
+        with:
+          name: Ghostex-windows-x64
+          path: apps/desktop/build/windows/Ghostex
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-logs
+          path: build/local-start-logs
+          if-no-files-found: ignore
