@@ -1,0 +1,49 @@
+name: Mirror build artifact to Release (fork)
+
+# Copies the Ghostex-windows-x64 artifact of a finished build-windows-exe.yml
+# run into a GitHub Release, whose assets download much faster than artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run ID of the build-windows-exe.yml run
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Ghostex-windows-x64
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: Ghostex
+
+      - name: Zip the app folder
+        run: |
+          sha=$(gh api "repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}" --jq .head_sha)
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          echo "SHORT=${sha::8}" >> "$GITHUB_ENV"
+          zip -qr9 "Ghostex-windows-x64-${sha::8}.zip" Ghostex
+          ls -lh *.zip
+
+      - name: Publish the Release
+        run: |
+          tag="windows-main-${SHORT}"
+          gh release delete "$tag" -R "${{ github.repository }}" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" "Ghostex-windows-x64-${SHORT}.zip" \
+            -R "${{ github.repository }}" \
+            --target "$SHA" \
+            --prerelease \
+            --title "Ghostex Windows x64 (main ${SHORT})" \
+            --notes "Unsigned dev build of main at ${SHA}, from run ${{ inputs.run_id }}. Extract the zip and run Ghostex/Ghostex.exe."
