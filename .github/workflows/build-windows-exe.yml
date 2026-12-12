@@ -14,9 +14,9 @@ on:
         default: windows-2025
         type: string
       optimized:
-        description: Optimized build (slower to compile, faster app)
+        description: Optimized build (required on Windows; the opt-level 0 dev build overflows the main-thread stack at startup)
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
